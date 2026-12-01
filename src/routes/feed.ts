@@ -1,3 +1,13 @@
+// src/routes/feed.ts
+//
+// The feed routes: GET /v1/feed (the activity list, and since NOR-641 its
+// cursor form), /v1/feed/stats and /v1/feed/timeline/:id. A request carrying
+// `after_id` or `through_id` is dispatched to src/lib/feed-cursor.ts, which
+// holds the cursor's rules and its single SQL statement; every other request
+// takes the list path below, unchanged, so existing consumers see the same
+// query, order, filters and `pagination` object. Both paths share the
+// authentication, the `feed` rate limit and the owner scoping decision.
+
 import { Hono } from 'hono';
 import type { Env, AuthContext } from '../types';
 import { authMiddleware } from '../middleware/auth';
@@ -6,6 +16,7 @@ import { rateLimit } from '../middleware/rate-limit';
 import { kvCacheGet } from '../lib/kv';
 import { parsePagination, paginatedQuery } from '../lib/db';
 import { success, error } from '../lib/utils';
+import { isCursorRequest, readFeedCursor } from '../lib/feed-cursor';
 
 const feed = new Hono<{ Bindings: Env; Variables: { auth: AuthContext } }>();
 
@@ -13,6 +24,15 @@ feed.use('*', authMiddleware);
 
 // GET /v1/feed — Paginated activity feed from audit_log, enriched with actor names
 feed.get('/', rateLimit('feed'), async (c) => {
+  // NOR-641: the cursor form. Same scoping decision as the list path below.
+  const searchParams = new URL(c.req.url).searchParams;
+  if (isCursorRequest(searchParams)) {
+    const cursorMode = (c.env.MODE ?? 'community') as NodeMode;
+    const ownerId = isFeedScoped(cursorMode) ? c.get('auth').owner_id : null;
+    const outcome = await readFeedCursor(c.env.DB, searchParams, ownerId);
+    return c.json(outcome.body, outcome.status);
+  }
+
   const agentId = c.req.query('agent_id');
   const eventType = c.req.query('event_type');
   const since = c.req.query('since');
