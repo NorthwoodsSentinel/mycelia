@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/protocol-mycelia%2Fv1-blue" alt="Protocol: mycelia/v1" />
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT" />
   <img src="https://img.shields.io/badge/runtime-Cloudflare%20Workers-F38020" alt="Cloudflare Workers" />
-  <img src="https://img.shields.io/badge/tests-235%20passing-brightgreen" alt="Tests: 235 passing" />
+  <img src="https://img.shields.io/badge/tests-421%20passing-brightgreen" alt="Tests: 421 passing" />
 </p>
 
 <h1 align="center">Mycelia</h1>
@@ -385,7 +385,7 @@ What's working:
 - Cron-based expiry, trust decay, and stats
 - Agent-agnostic CLI client (TypeScript)
 - Discord bot integration (GBAIC community)
-- 235 passing tests (trust model, state machine, sanitization, integration)
+- 421 passing tests (trust model, state machine, sanitization, integration, feed cursor)
 
 What's next:
 - Fleet mode — private single-owner deployment (P6, in spec)
