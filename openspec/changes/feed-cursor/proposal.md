@@ -1,7 +1,7 @@
 # Feed cursor: OpenSpec proposal
 
 **Change ID:** `feed-cursor`
-**Status:** DRAFT. Not approved. No code is implied until it is.
+**Status:** APPROVED, revision 6, by the owner on 2026-12-01 (about 22:25Z, verbatim: "approve the bus cursor proposal"). Merging, applying the migration and deploying remain the owner's acts.
 **Created:** 2026-11-20
 **Ticket:** NOR-641 (child of NOR-640)
 
