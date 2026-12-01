@@ -41,6 +41,7 @@ class PreparedStatement {
   }
 
   async run(): Promise<{ success: boolean; meta: D1Meta }> {
+    this.parent?.noteExecute(this.sql);
     if (this.parent && this.isMutation()) this.parent.writeRuns++;
     const start = Date.now();
     const stmt = this.db.prepare(this.sql);
@@ -62,12 +63,14 @@ class PreparedStatement {
   }
 
   async first<T = unknown>(): Promise<T | null> {
+    this.parent?.noteExecute(this.sql);
     const stmt = this.db.prepare(this.sql);
     const row = stmt.get(...this.params);
     return (row ?? null) as T | null;
   }
 
   async all<T = unknown>(): Promise<D1Result<T>> {
+    this.parent?.noteExecute(this.sql);
     const start = Date.now();
     const stmt = this.db.prepare(this.sql);
     const rows = stmt.all(...this.params) as T[];
@@ -80,6 +83,7 @@ class PreparedStatement {
 
   /** Internal helper for batch(): run the prepared SQL with bound params. */
   _executeInBatch(): D1Meta {
+    this.parent?.noteExecute(this.sql);
     const stmt = this.db.prepare(this.sql);
     const info = stmt.run(...this.params);
     return {
@@ -98,7 +102,19 @@ export class D1Adapter {
   // prepare().run() calls for its three writes.
   public batchCalls = 0;
   public writeRuns = 0;
+  // NOR-641: every statement EXECUTED (not merely prepared), in order, and an
+  // optional hook run just before each one executes. The feed-cursor tests
+  // count the statements a request issues and use the hook to interleave an
+  // insert or a prune between two statements of one request.
+  public executed: string[] = [];
+  public beforeExecute: ((sql: string) => void) | null = null;
   constructor(public readonly db: DB) {}
+
+  /** Record one statement execution and run the hook, if set. */
+  noteExecute(sql: string): void {
+    if (this.beforeExecute) this.beforeExecute(sql);
+    this.executed.push(sql);
+  }
 
   prepare(sql: string): PreparedStatement {
     return new PreparedStatement(this.db, sql, this);
@@ -126,6 +142,7 @@ export class D1Adapter {
   resetCounters(): void {
     this.batchCalls = 0;
     this.writeRuns = 0;
+    this.executed = [];
   }
 
   /**
