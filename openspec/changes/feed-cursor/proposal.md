@@ -54,7 +54,7 @@ Revision 3 (2026-11-20). Review of revision 1: a cursor with no fixed end point 
 {
   "ok": true,
   "data": {
-    "events": [ { "id": 8511, "...": "as today" } ],
+    "events": [{ "id": 8511, "...": "as today" }],
     "cursor": {
       "through_id": 8530,
       "next_cursor": "v1.8525.8530.3fa1c09b77e2d410",
