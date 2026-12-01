@@ -24,7 +24,7 @@ Today the parameters `after`, `since_id` and `from_event` are silently ignored: 
 
 ## The change
 
-Revision 2 (2026-11-20), after an independent design review of revision 1 found that a cursor with no fixed end point can chase new events forever, that an unscoped "oldest retained id" discloses cross-owner information, and that the cursor was not bound to its filters.
+Revision 3 (2026-11-20). Review of revision 1: a cursor with no fixed end point can chase new events forever; an unscoped "oldest retained id" discloses cross-owner information; the cursor was not bound to its filters. Review of revision 2: a table-wide end point is itself cross-scope information and violates "no change to who may read what"; the filter fingerprint had no defined encoding; the tests did not exercise an existing consumer. All are answered below.
 
 ### Two request forms
 
@@ -33,14 +33,17 @@ Revision 2 (2026-11-20), after an independent design review of revision 1 found 
 **Continue a walk:** `GET /v1/feed?cursor=<token>[&limit=<L>][&agent_id=…][&event_type=…]`
 
 - `after_id`: a base-10 integer, 0 or greater, at most 2^53 − 1, digits only. Anything else (empty, negative, decimal, exponent form, a leading plus sign, whitespace, a repeated parameter) is a `400` naming the parameter. It is never treated as absent.
-- `cursor`: the `next_cursor` string from the previous response of the same walk, unchanged. Its form is `v1.<after_id>.<through_id>.<filter_fingerprint>`, three fields the server parses and checks. A cursor that does not parse, whose `after_id` is greater than its `through_id`, or whose fingerprint does not match the `agent_id` and `event_type` sent with it and the requester's scope, is a `400`. The fingerprint is the first 16 hex characters of SHA-256 over the mode, the requester's owner id in scoped modes, `agent_id` and `event_type`. It is a consistency check that stops a walk from silently changing filters midway. It is not a secret and not an authorization: every request is authenticated and scoped again, exactly as today.
+- `cursor`: the `next_cursor` string from the previous response of the same walk, unchanged. Its form is `v1.<after_id>.<through_id>.<filter_fingerprint>`, three fields the server parses and checks. A cursor that does not parse, whose `after_id` is greater than its `through_id`, or whose fingerprint does not match the `agent_id` and `event_type` sent with it and the requester's scope, is a `400`. The fingerprint is the first 16 hex characters of SHA-256 over the UTF-8 bytes of `JSON.stringify(["feed-cursor-v1", mode, ownerIdOrNull, agentIdOrNull, eventTypeOrNull])`: a fixed-length JSON array in which an absent value is the JSON `null` and a present value is a JSON string, so no two different filter sets can serialize to the same bytes. An empty-string parameter is treated as present and empty, as distinct from absent. It is a consistency check that stops a walk from silently changing filters midway. It is not a secret and not an authorization: every request is authenticated and scoped again, exactly as today.
 - `after_id` and `cursor` together: a `400`.
 - `limit`: as today, 1 to 50, default 20. It may differ between calls of one walk.
 - `page`, `sort` or `since` together with `after_id` or `cursor`: a `400`.
 
 ### Behaviour
 
-- **Starting a walk** fixes its end point. In one SQL statement the server reads `through_id`, the greatest `id` in `audit_log` at that moment (0 when the table is empty), and the first page: rows with `after_id < id <= through_id` that pass exactly the same scoping and filters as the existing query, ordered by `id ASC`, at most `limit` rows.
+- **Starting a walk** fixes its end point. In one SQL statement the server reads `through_id` and the first page.
+  - `through_id` is the greatest `id` among rows with `id > after_id` that pass **the same owner-visibility condition as the feed** (`a.owner_id = ?` in scoped modes; no condition in unscoped modes), computed **before** the optional `agent_id` and `event_type` filters. If no such row exists, `through_id` is `after_id` itself and the walk is complete at once.
+  - The first page: rows with `after_id < id <= through_id` that pass exactly the same scoping and filters as the existing query, ordered by `id ASC`, at most `limit` rows.
+  - A visible event committed after the walk starts has an id greater than `through_id` and is returned by the next walk. An end point computed inside the caller's own scope is sufficient for that; a table-wide maximum is not needed and is not read.
 - **Continuing a walk** reads rows with `cursor.after_id < id <= cursor.through_id`, same scoping and filters, same order. `through_id` never changes during a walk.
 - Events with an id above `through_id` are not part of this walk however fast they arrive. They belong to the next walk, which starts with `after_id` set to this walk's `through_id`.
 - The scoping clause (`a.owner_id = ?` in scoped modes), authentication and the rate limit are the same code path as today. The cursor adds conditions and changes the order; it removes nothing.
@@ -64,14 +67,14 @@ Revision 2 (2026-11-20), after an independent design review of revision 1 found 
 
 - `events`: the same event shape as today.
 - `through_id`: the walk's fixed end point.
-- `done`: `true` when no matching row remains with an id at or below `through_id` beyond the last one returned. Determined by reading `limit + 1` rows within the bound, not by a count. When `done` is `true` the consumer has read every event visible to it with `after_id < id <= through_id`, and stores `through_id` as its position. That is true with zero events returned as well: a requester with nothing visible still advances to `through_id`.
+- `done`: `true` when no matching row remains with an id at or below `through_id` beyond the last one returned. Determined by reading `limit + 1` rows within the bound, not by a count. When `done` is `true` the consumer has read every event visible to it with `after_id < id <= through_id`, and stores `through_id` as its position. With nothing visible above its position, `through_id` equals `after_id`, `done` is `true`, and the position stays where it was, which is correct: there was nothing to pass.
 - `next_cursor`: present when `done` is `false`; `null` when `done` is `true`.
 - `gap`: `true` when events at or below the walk's range may have been removed by retention, so the consumer cannot claim it has seen everything. Nothing prunes `audit_log` today and this proposal adds no retention state, so the implementation returns the literal `false` and carries a comment and a test that fix this contract: **a change that introduces pruning must add a recorded retention boundary and make `gap` true for any walk whose `after_id` is below it, in the same change.** The value is not inferred from the smallest surviving row.
 - The `pagination` object is not present in a cursor response.
 
 ### What a caller learns that it could not learn before
 
-`through_id` is the greatest event id in the table, across all owners. In a scoped mode that is one number about events the requester cannot read. It is disclosed deliberately and stated here for the reviewer and the owner to accept or refuse: event ids are already visible on every event a requester can read, so the sequence is not secret, but its current maximum is new. Without a table-wide end point, a requester with no visible events could never advance its position, which is the defect revision 1 had. Nothing else crosses the scope: no minimum, no counts, no event fields.
+Nothing outside its scope. `through_id` is an id of an event the caller can already read, or the caller's own `after_id` echoed back. No table-wide maximum, minimum or count is returned. A scoped caller with no visible events learns nothing about other owners' activity from either request form.
 
 ### Behaviour without `after_id` or `cursor`
 
@@ -98,10 +101,14 @@ Limit, the same as on the existing path: a row's visibility depends on its actor
 ## Tests the implementation must carry
 
 - Neither parameter: responses for a fixed fixture are identical before and after the change, including when `after`, `since_id` or `from_event` are present.
+- **Present consumer shape:** the repository's existing client, `scripts/MyceliaClient.ts`, is driven against the changed route with its existing feed call and its existing parsing of the response, and a fixture of the fleet listeners' request (`GET /v1/feed?limit=50`, reading `data.events[].id` and `data.pagination`) is parsed by a test written to that shape. Both pass unchanged.
+- **New consumer shape:** a test consumer that implements the documented walk (start, follow `next_cursor`, stop at `done`, store `through_id`, start again) over a changing table.
 - Start: ids in `(after_id, through_id]`, ascending, `limit` respected; `done` correct at exactly `limit`, `limit + 1`, and zero rows.
-- Zero visible rows with a non-empty table: `done` true, `through_id` equal to the table's greatest id.
+- Zero visible rows above the position, with other owners' rows present above it: `done` true, `through_id` equal to `after_id`, and the response is identical whether or not the other owners' rows exist (asserted by comparing the two responses).
+- `through_id` is computed before `agent_id` and `event_type`: a walk filtered to an event type with no matches still ends at the greatest visible id, so its position advances.
+- Fingerprint encoding: filter pairs that collide under naive concatenation (`agent_id=ab,event_type=c` against `agent_id=a,event_type=bc`), absent against empty, and values containing delimiters, each produce different fingerprints and a cross-use is a `400`.
 - **Continuous writer:** rows inserted between every call of a walk, more per call than `limit`: the walk still ends, returns exactly the rows at or below its `through_id`, and none above it. The following walk returns the inserted rows.
-- `through_id` and the first page come from one statement: a row inserted between "reading the maximum" and "reading the page" cannot appear above `through_id` or be skipped (asserted by counting statements issued, or by a D1 stub that inserts between statements).
+- `through_id` and the first page come from one statement: a row inserted between "reading the end point" and "reading the page" cannot appear above `through_id` or be skipped (asserted by counting statements issued, or by a D1 stub that inserts between statements).
 - Filters: continuing with a changed `agent_id` or `event_type` is a `400`; with the same filters it continues.
 - A cursor from one owner used by another in a scoped mode is a `400`, and in no case returns the other owner's events.
 - Scoping: a requester never receives another owner's events through either form, for every combination of filters.
