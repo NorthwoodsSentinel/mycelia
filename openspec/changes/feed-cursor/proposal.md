@@ -71,7 +71,7 @@ Revision 4 answers review 3 by removing the thing that needed binding: **the cur
 - `through_id`: the walk's end point. On a start, the value the server fixed. On a continuation, the value received, echoed.
 - `last_id`: the id of the last event in `events`, or `after_id` when `events` is empty. To continue, the consumer sends `after_id=<last_id>&through_id=<through_id>`.
 - `done`: `true` when no visible row remains with `last_id < id <= through_id`. Determined by reading `limit + 1` rows within the bound, not by a count. When `done` is `true` the consumer has read every event visible to it between the walk's starting `after_id` and `through_id`, and stores `through_id` as its position.
-- `gap`: `true` when the walk's starting `after_id` is below the stored completeness boundary (next section), so the consumer cannot claim it has seen everything between its position and the walk's end point. `false` otherwise. It is computed from stored state on every cursor request. It is never a literal.
+- `gap`: `true` when **this request's** `after_id` is below the stored completeness boundary (next section). `false` otherwise. It is computed from stored state on every cursor request, in the same SQL statement as the rows it accompanies. It is never a literal. It is a per-request verdict: the server does not know where a walk started. **A consumer keeps the logical OR of every `gap` it sees during a walk, and a walk in which any response had `gap: true` is not complete.** Because `after_id` only increases within a walk, the starting request has the smallest `after_id` and is the first to report a boundary that is already ahead of the consumer; a boundary advanced during the walk is reported by the next continuation whose `after_id` is below it.
 - The `pagination` object is not present in a cursor response.
 
 ### The completeness boundary (one migration)
@@ -81,7 +81,8 @@ Revision 5 (2026-11-20). Review 4 found that a literal `gap: false` is not evide
 - A new table, `feed_history`, with exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`), holding `complete_from_id INTEGER NOT NULL` and `set_at TEXT NOT NULL`.
 - The migration creates the table and inserts the row with `complete_from_id` set to the greatest `id` in `audit_log` at the moment the migration runs (0 when the table is empty), in the same migration statement batch.
 - Meaning: **the server claims that no `audit_log` row with an id greater than `complete_from_id` has ever been removed.** It makes no claim about ids at or below it. History before this feature existed is not certified.
-- `gap` is `true` exactly when `after_id < complete_from_id`. A consumer that starts from 0, or from any position older than the boundary, is told so on every response of that walk.
+- `gap` is `true` exactly when the request's `after_id < complete_from_id`. A consumer that starts from 0, or from any position older than the boundary, is told so on the starting response.
+- **One statement per cursor request.** Revision 6 (2026-11-20), answering review 5: every cursor request, start or continuation, derives the boundary, the scoped end point (on a start), the `limit + 1` rows and therefore `done`, from a single SQL statement, so they come from one snapshot. A boundary read in one statement and rows read in another is not a conforming implementation: a pruning transaction between the two could remove an unread row and the response would still say `gap: false`.
 - A cursor request that finds no `feed_history` row (the code deployed before the migration was applied) fails with a `503` naming the missing boundary. It does not fall back to `false`. The list path without `after_id` is unaffected and keeps working.
 - The contract for any later change that removes rows from `audit_log`: it advances `complete_from_id` to at least the greatest removed id, in the same transaction as the removal. A test in this change fixes that contract by asserting `gap` flips when the boundary is advanced past a position.
 - `complete_from_id` is never returned in any response.
@@ -98,7 +99,7 @@ Unchanged, byte for byte in shape: same query, same order, same `pagination` obj
 
 ## The guarantee, and what it rests on
 
-A consumer that starts a walk with `after_id = P`, continues with `after_id = last_id` and the returned `through_id` until `done` is `true`, and sees `gap` `false` throughout, has read every event visible to it with `P < id <= through_id`, each exactly once, in a number of calls bounded by the number of visible rows in that range when the walk started. Starting the next walk at `through_id` continues without overlap or omission. There is one stream per caller and no filter, so a stored position means the same thing on every later call.
+A consumer that starts a walk with `after_id = P`, continues with `after_id = last_id` and the returned `through_id` until `done` is `true`, and sees `gap` `false` on every response of the walk, has read every event visible to it with `P < id <= through_id`, each exactly once, in a number of calls bounded by the number of visible rows in that range when the walk started. Starting the next walk at `through_id` continues without overlap or omission. There is one stream per caller and no filter, so a stored position means the same thing on every later call.
 
 It rests on two platform facts, to be re-read and cited with the date in the pull request as this repository requires:
 
@@ -126,7 +127,8 @@ Limit, the same as on the existing path: a row's visibility depends on its actor
 - Nothing visible above the position, with other owners' rows present above it: `done` true, `through_id` equal to `after_id`, and the response identical whether or not the other owners' rows exist (asserted by comparing the two responses).
 - Scoping: a requester never receives another owner's events through either form, including when it sends a `through_id` far above anything it can see.
 - A filter or paging parameter with `after_id` is a `400`, one test per parameter. Each invalid `after_id` and `through_id`, `through_id` alone, and `through_id < after_id` is a `400`.
-- `gap`: `false` for a walk starting at or above the boundary; `true` for one starting below it, on the start and on every continuation; flips to `true` for a previously clean position after the boundary is advanced past it (the pruning contract).
+- `gap`: `false` for a request whose `after_id` is at or above the boundary; `true` for one below it; for a previously clean position it becomes `true` once the boundary is advanced past it (the pruning contract). The documented test consumer ORs `gap` across a walk and refuses to store its position when any response had it.
+- **One statement:** a D1 stub that deletes an unread row and advances the boundary between any two statements of one request cannot produce `gap: false` with that row missing; asserted by counting the statements a cursor request issues (exactly one) and by the stub.
 - No `feed_history` row: a cursor request is a `503` and never reports `gap: false`; the list path still answers.
 - The migration on an empty table sets the boundary to 0; on a populated fixture, to the greatest id; running the migration file twice does not create a second row or move the boundary.
 - `complete_from_id` appears in no response body or header (asserted by searching every response the tests produce).
