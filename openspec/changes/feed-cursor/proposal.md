@@ -71,12 +71,26 @@ Revision 4 answers review 3 by removing the thing that needed binding: **the cur
 - `through_id`: the walk's end point. On a start, the value the server fixed. On a continuation, the value received, echoed.
 - `last_id`: the id of the last event in `events`, or `after_id` when `events` is empty. To continue, the consumer sends `after_id=<last_id>&through_id=<through_id>`.
 - `done`: `true` when no visible row remains with `last_id < id <= through_id`. Determined by reading `limit + 1` rows within the bound, not by a count. When `done` is `true` the consumer has read every event visible to it between the walk's starting `after_id` and `through_id`, and stores `through_id` as its position.
-- `gap`: `true` when events in the walk's range may have been removed by retention, so the consumer cannot claim it has seen everything. Nothing prunes `audit_log` today and this proposal adds no retention state, so the implementation returns the literal `false` and carries a comment and a test that fix this contract: **a change that introduces pruning must add a recorded retention boundary and make `gap` true for any walk whose `after_id` is below it, in the same change.** The value is not inferred from the smallest surviving row.
+- `gap`: `true` when the walk's starting `after_id` is below the stored completeness boundary (next section), so the consumer cannot claim it has seen everything between its position and the walk's end point. `false` otherwise. It is computed from stored state on every cursor request. It is never a literal.
 - The `pagination` object is not present in a cursor response.
+
+### The completeness boundary (one migration)
+
+Revision 5 (2026-11-20). Review 4 found that a literal `gap: false` is not evidence: the absence of deleting code today does not prove that no row was ever removed, and a table that lost its early rows looks the same as one that never had them. The server needs stored state to make the claim.
+
+- A new table, `feed_history`, with exactly one row (`id INTEGER PRIMARY KEY CHECK (id = 1)`), holding `complete_from_id INTEGER NOT NULL` and `set_at TEXT NOT NULL`.
+- The migration creates the table and inserts the row with `complete_from_id` set to the greatest `id` in `audit_log` at the moment the migration runs (0 when the table is empty), in the same migration statement batch.
+- Meaning: **the server claims that no `audit_log` row with an id greater than `complete_from_id` has ever been removed.** It makes no claim about ids at or below it. History before this feature existed is not certified.
+- `gap` is `true` exactly when `after_id < complete_from_id`. A consumer that starts from 0, or from any position older than the boundary, is told so on every response of that walk.
+- A cursor request that finds no `feed_history` row (the code deployed before the migration was applied) fails with a `503` naming the missing boundary. It does not fall back to `false`. The list path without `after_id` is unaffected and keeps working.
+- The contract for any later change that removes rows from `audit_log`: it advances `complete_from_id` to at least the greatest removed id, in the same transaction as the removal. A test in this change fixes that contract by asserting `gap` flips when the boundary is advanced past a position.
+- `complete_from_id` is never returned in any response.
 
 ### What a caller learns that it could not learn before
 
-Nothing outside its scope. `through_id` is an id of an event the caller can already read, or a number the caller sent. No table-wide maximum, minimum or count is returned. A scoped caller with no visible events gets the same response whether or not other owners have events.
+About other owners' events: nothing, with one stated exception. `through_id` is an id of an event the caller can already read, or a number the caller sent. No table-wide maximum, minimum or count is returned. A scoped caller with no visible events gets the same response whether or not other owners have events.
+
+The exception, accepted in writing by the author of the "no change to who may read what" requirement (NOR-641, 2026-11-20): on a deployment with more than one owner, any caller of the cursor can learn the event id the table had reached when this feature was installed, by trying start positions and watching `gap` change. It is one fixed number about the table at one past moment. It names no event, no owner and no content, it never changes after the migration, and a caller already sees roughly where it lies from the ids on its own events. Nothing else about other owners' events is exposed by `gap`.
 
 ### Behaviour without `after_id`
 
@@ -96,7 +110,8 @@ Limit, the same as on the existing path: a row's visibility depends on its actor
 ## Out of scope
 
 - Moving any existing consumer onto the cursor. Separate, later work.
-- Pruning or retention for `audit_log`.
+- Pruning or retention for `audit_log`. This change adds the boundary a pruning job must maintain, and no pruning.
+- Certifying history from before the boundary. A consumer that needs older events reads them through the list path and is told by `gap` that the server does not vouch for their completeness.
 - Any change to authentication, tiers, rate limits, or which events exist.
 - Push delivery, webhooks, or long polling.
 
@@ -111,9 +126,12 @@ Limit, the same as on the existing path: a row's visibility depends on its actor
 - Nothing visible above the position, with other owners' rows present above it: `done` true, `through_id` equal to `after_id`, and the response identical whether or not the other owners' rows exist (asserted by comparing the two responses).
 - Scoping: a requester never receives another owner's events through either form, including when it sends a `through_id` far above anything it can see.
 - A filter or paging parameter with `after_id` is a `400`, one test per parameter. Each invalid `after_id` and `through_id`, `through_id` alone, and `through_id < after_id` is a `400`.
-- `gap` is `false`, with the test named after the contract it fixes.
+- `gap`: `false` for a walk starting at or above the boundary; `true` for one starting below it, on the start and on every continuation; flips to `true` for a previously clean position after the boundary is advanced past it (the pruning contract).
+- No `feed_history` row: a cursor request is a `503` and never reports `gap: false`; the list path still answers.
+- The migration on an empty table sets the boundary to 0; on a populated fixture, to the greatest id; running the migration file twice does not create a second row or move the boundary.
+- `complete_from_id` appears in no response body or header (asserted by searching every response the tests produce).
 - Authentication and the rate limit apply to both forms as to the list path.
 
 ## Release
 
-A code change to the live fleet bus. It reaches consumers only when the owner deploys the Worker. It adds no migration. The pull request stays open for the owner to merge, by this repository's rules.
+A code change to the live fleet bus, with one migration. Three steps, each the owner's by this repository's rules, in this order: merge the pull request; apply the migration to the database; deploy the Worker. Applying the migration first matters: the cursor path answers `503` until the boundary row exists, and the list path is unaffected at every step, so no existing consumer is disturbed whichever order mistakes happen in.
