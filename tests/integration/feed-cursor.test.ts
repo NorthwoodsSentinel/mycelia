@@ -972,6 +972,25 @@ describe("GET /v1/feed cursor (NOR-641)", () => {
     }
   });
 
+  // Codex audit a3 on PR 13, finding 1: an id beyond the exact JavaScript
+  // integer range must fail closed, never be rounded into the response.
+  it("an event id beyond the exact integer range fails closed", async () => {
+    const fx = await makeFixture("fleet");
+    insertEvent(fx, 1, AGENT_A);
+    insertEvent(fx, MAX_ID + 2, AGENT_A, {
+      createdAt: "2026-01-01T00:00:02.000Z",
+    });
+    for (const path of ["/v1/feed?after_id=0", "/v1/feed?after_id=1"]) {
+      const r = await get(fx, path);
+      expect(r.status).toBe(503);
+      expect(r.body.ok).toBe(false);
+      expect(r.body.error?.message).toContain("largest id the cursor");
+      expect(r.body.data).toBeUndefined();
+    }
+    const list = await get(fx, "/v1/feed?limit=20");
+    expect(list.status).toBe(200);
+  });
+
   describe("T1-24: migration initialization and constraints", () => {
     it("T1-24: empty audit_log gives boundary 0", () => {
       const env = createTestEnv();

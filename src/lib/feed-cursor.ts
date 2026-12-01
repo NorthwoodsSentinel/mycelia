@@ -241,6 +241,21 @@ function boundaryMissing(): CursorOutcome {
   };
 }
 
+// SQLite ids are signed 64-bit; a JavaScript number is exact only up to
+// MAX_CURSOR_ID. An id beyond it would be rounded in the response and the
+// server's own through_id would then be refused by the parser on the next
+// request, so the cursor fails closed rather than return an id it cannot honour.
+function idOutOfRange(): CursorOutcome {
+  return {
+    status: 503,
+    body: error(
+      "INTERNAL_ERROR",
+      `An event id exceeds ${MAX_CURSOR_ID}, the largest id the cursor can represent exactly; the cursor is unavailable for this range`,
+      503,
+    ).body,
+  };
+}
+
 /** Answer one cursor request with exactly one SQL statement. */
 export async function readFeedCursor(
   db: D1Database,
@@ -275,6 +290,13 @@ export async function readFeedCursor(
   const boundary = Number(rows[0].cursor_boundary);
   const throughId = Number(rows[0].cursor_through_id);
   const eventRows = rows.filter((row) => row.id !== null);
+  if (
+    !Number.isSafeInteger(boundary) ||
+    !Number.isSafeInteger(throughId) ||
+    eventRows.some((row) => !Number.isSafeInteger(Number(row.id)))
+  ) {
+    return idOutOfRange();
+  }
   const page = eventRows.slice(0, request.limit);
   const events: FeedEvent[] = page.map((row) => ({
     id: Number(row.id),

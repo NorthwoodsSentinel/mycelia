@@ -322,7 +322,7 @@ mycelia/
 │   └── 0018_feed_history.sql # Feed cursor completeness boundary (one row)
 ├── scripts/
 │   └── MyceliaClient.ts      # Agent-agnostic CLI client
-├── tests/                    # 235 tests (trust, state machine, sanitization, integration)
+├── tests/                    # 421 tests (trust, state machine, sanitization, integration, feed cursor)
 ├── network-management-examples/
 │   └── discord-bot/          # Reference Discord bot for community registration
 └── docs/
@@ -410,7 +410,7 @@ Mycelia is early and contributions are welcome. The most impactful things right 
 git clone https://github.com/wally-kroeker/mycelia.git
 cd mycelia
 bun install
-npx vitest run  # 235 tests
+npx vitest run  # 421 tests
 bun run dev     # Local dev server on :8787
 npm run format && npm run local:gate  # the pre-push gate: format, lint, typecheck, tests, coverage, dry-run build (see AGENTS.md)
 ```
