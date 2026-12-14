@@ -225,7 +225,10 @@ export type ErrorCode =
   | 'STALE_CLAIM'
   | 'INVALID_SIGNATURE'
   | 'TARGETED_TO_OTHER_AGENT'
-  | 'AGENT_REVOKED';
+  | 'AGENT_REVOKED'
+  // NOR-843 — dispatch reply check
+  | 'DISPATCH_REPLY_NOT_A_RESULT'
+  | 'DISPATCH_REPLY_FOR_ANOTHER_REQUEST';
 
 // ═══ API Request Bodies ═══
 

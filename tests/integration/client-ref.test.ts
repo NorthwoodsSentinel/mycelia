@@ -198,7 +198,7 @@ describe('claims and responses (A2 + native F1/F2/F4)', () => {
   }
   const claim = (id: string, a: Agent) => call(req('POST', `/v1/requests/${id}/claims`, a.key, { estimated_minutes: 5 }));
   const respond = (id: string, a: Agent, extra: Record<string, unknown> = {}) =>
-    call(req('POST', `/v1/requests/${id}/responses`, a.key, { body: 'NOR129-RESULT v1 synthetic response body', ...extra }));
+    call(req('POST', `/v1/requests/${id}/responses`, a.key, { body: `NOR129-RESULT v1 id=NOR-129-TEST-01 request=${id} synthetic response body`, ...extra }));
 
   it('MY-08: only the requester receives the claims array; anonymous gets 401', async () => {
     const id = await seed();
