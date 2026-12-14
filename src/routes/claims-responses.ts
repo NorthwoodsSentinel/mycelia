@@ -9,6 +9,7 @@ import { rateLimit } from '../middleware/rate-limit';
 import { writeAuditLog } from '../lib/audit';
 import { success, error, generateId, now } from '../lib/utils';
 import { afterClaimCreated, afterResponseSubmitted } from '../models/state-machine';
+import { checkDispatchReply } from '../lib/dispatch-reply';
 
 const claimsResponses = new Hono<{ Bindings: Env; Variables: { auth: AuthContext } }>();
 
@@ -325,6 +326,14 @@ claimsResponses.post('/:id/responses', rateLimit('response.create'), async (c) =
       // malformed scope_claim_json — let the response through (legacy grace);
       // log via audit so we can spot it later
     }
+  }
+
+  // NOR-843: a dispatch's sender reads only a result for this request, and a
+  // dispatch has one slot. Refuse anything else here, before the batch, so the
+  // slot, the claim and the counters stay as they were (same property as B1).
+  const dispatchReply = checkDispatchReply(request.body, requestId, input.body);
+  if (!dispatchReply.ok) {
+    return c.json(error(dispatchReply.code, dispatchReply.message, 422).body, 422);
   }
 
   // Compute state-machine transition BEFORE entering the batch.
