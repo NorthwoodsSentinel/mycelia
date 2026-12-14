@@ -7,9 +7,10 @@
 // spent the only slot and locked the readable one out (26 of 84 answered
 // dispatches, measured 2026-12-14).
 //
-// This file is a pure function so the route can refuse BEFORE it writes
-// anything: a refusal leaves the request, the claim and the counters as they
-// were. It deliberately checks two things only, the marker and the request
+// This file is a pure function so the route can refuse BEFORE its batch: a
+// refusal leaves the responses table, the request, the claim and the response
+// counters as they were. (The middleware in front of the route has already
+// done what it does for any authenticated request: rate limit, last seen.) It deliberately checks two things only, the marker and the request
 // id. The rest of the result format (dispatch id, payload hash, state,
 // checkpoint) belongs to the sender's parser; a full copy here would be a
 // third implementation to keep in step (NOR-839).
@@ -28,7 +29,7 @@ export type DispatchReplyVerdict =
     };
 
 const SLOT_FREE =
-  "Nothing was stored, the request's response slot is still free and your claim is still active.";
+  "No response was stored, the request's response slot is still free and your claim is still active.";
 
 /** True when the stored request body's first line is exactly the dispatch header. */
 export function isDispatchBody(requestBody: string): boolean {

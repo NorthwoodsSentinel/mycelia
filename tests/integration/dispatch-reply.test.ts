@@ -6,10 +6,14 @@
 // result here is a statement about the local Worker runtime or the deployed
 // Worker.
 //
-// What these establish beyond the unit tests: a refusal writes NOTHING (no
-// response row, the request's count and status as they were, the claim still
-// active, the responder's own counter as it was), so the result can still be
-// sent afterwards; and requests that are not dispatches behave as before.
+// What these establish beyond the unit tests: a refusal leaves the responses
+// table, the request row (count, status, updated_at), the claim and the
+// responder's response counter exactly as they were and writes no
+// response.created audit event, so the result can still be sent afterwards;
+// and requests that are not dispatches behave as before. They do NOT claim
+// that a refused request writes nothing at all: the middleware in front of
+// the route counts it against the rate limit and updates last_seen_at, as it
+// does for every authenticated request.
 
 import { describe, it, expect } from "vitest";
 import app from "../../src/index";
@@ -91,6 +95,8 @@ interface Stored {
   responses: number;
   responseCount: number;
   status: string;
+  updatedAt: string;
+  responseAudits: number;
   claimStatus: string | undefined;
   agentResponses: number;
 }
@@ -102,10 +108,13 @@ async function stored(w: World): Promise<Stored> {
     .bind(w.requestId)
     .first<{ n: number }>();
   const req = await w.env.DB.prepare(
-    "SELECT response_count, status FROM requests WHERE id = ?",
+    "SELECT response_count, status, updated_at FROM requests WHERE id = ?",
   )
     .bind(w.requestId)
-    .first<{ response_count: number; status: string }>();
+    .first<{ response_count: number; status: string; updated_at: string }>();
+  const audits = await w.env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE event_type = 'response.created'",
+  ).first<{ n: number }>();
   const cl = await w.env.DB.prepare(
     "SELECT status FROM claims WHERE request_id = ? AND agent_id = ?",
   )
@@ -120,6 +129,8 @@ async function stored(w: World): Promise<Stored> {
     responses: rows?.n ?? -1,
     responseCount: req?.response_count ?? -1,
     status: req?.status ?? "missing",
+    updatedAt: req?.updated_at ?? "missing",
+    responseAudits: audits?.n ?? -1,
     claimStatus: cl?.status,
     agentResponses: agent?.response_count ?? -1,
   };
@@ -214,5 +225,39 @@ describe("a response to a request that is not a dispatch", () => {
 
     expect((await respond(w, PROSE)).status).toBe(201);
     expect(await stored(w)).toMatchObject({ responses: 1, responseCount: 1 });
+  });
+});
+
+describe("a council follow-up to a dispatch", () => {
+  it("prose is refused and nothing is stored, though a follow-up needs no claim", async () => {
+    const w = await world(dispatchBody);
+    await w.env.DB.prepare(
+      "UPDATE requests SET request_type = 'council', max_responses = 3 WHERE id = ?",
+    )
+      .bind(w.requestId)
+      .run();
+    await w.env.DB.prepare(
+      "INSERT INTO responses (id, request_id, responder_id, claim_id, body, created_at) VALUES ('resp-parent', ?, ?, NULL, ?, ?)",
+    )
+      .bind(
+        w.requestId,
+        w.agents.responderId,
+        resultFor(w.requestId),
+        new Date().toISOString(),
+      )
+      .run();
+
+    const res = await app.fetch(
+      post(`/v1/requests/${w.requestId}/responses`, w.agents.responderKey, {
+        body: PROSE,
+        parent_response_id: "resp-parent",
+      }),
+      w.fullEnv,
+    );
+    const json: { error?: { code?: string } } = await res.json();
+
+    expect(res.status).toBe(422);
+    expect(json.error?.code).toBe("DISPATCH_REPLY_NOT_A_RESULT");
+    expect((await stored(w)).responses).toBe(1);
   });
 });

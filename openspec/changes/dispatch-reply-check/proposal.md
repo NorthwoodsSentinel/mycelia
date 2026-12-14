@@ -7,7 +7,7 @@
 
 ## Summary
 
-`POST /v1/requests/:id/responses` refuses a response to a dispatch when the response is not a result for that request. Nothing is stored, the request's `response_count` and `status` do not change, and the responder's claim stays active, so the proper response can still be sent.
+`POST /v1/requests/:id/responses` refuses a response to a dispatch when the response is not a result for that request. No response is stored, the request's `response_count` and `status` do not change, and the responder's claim stays active, so the proper response can still be sent. What every authenticated request to this route writes before the handler runs (the rate-limit counter, the caller's last-seen time, a proof-of-possession audit event where one applies) is written as before.
 
 ## Why
 
@@ -40,7 +40,8 @@ One pure function in a new file, `src/lib/dispatch-reply.ts`, and one call to it
 - The request is a dispatch and the response is a result for it: no change from today.
 - The request is a dispatch and the response does not begin with the marker: `422`, code `DISPATCH_REPLY_NOT_A_RESULT`.
 - The request is a dispatch and the response begins with the marker but does not name this request: `422`, code `DISPATCH_REPLY_FOR_ANOTHER_REQUEST`.
-- A refusal writes nothing: no response row, no change to the request, the claim or the agent, and no audit event.
+- A refusal leaves these exactly as they were: the `responses` table, the request's `response_count`, `status` and `updated_at`, the responder's claim, and the responder's `response_count`. The route writes no audit event for it.
+- A refusal is still an authenticated request. The middleware in front of the route does what it does for every such request: it counts it against the `response.create` rate limit, updates the caller's `last_seen_at`, and writes a proof-of-possession audit event where the caller's key state calls for one. Refused attempts therefore count toward the rate limit.
 - The check runs for every response to a dispatch, council follow-ups included.
 - The earlier checks keep their order and their answers. A caller with no claim still gets the 403 it gets today.
 
@@ -64,13 +65,14 @@ The message of each refusal says what the request is, what its sender reads, and
 
 In-process (Vitest on Node, the better-sqlite3 D1 adapter), exercising the production handler:
 
-1. Prose to a dispatch: `422 DISPATCH_REPLY_NOT_A_RESULT`; no response row; `response_count` 0; status unchanged; the claim still active.
+1. Prose to a dispatch: `422 DISPATCH_REPLY_NOT_A_RESULT`; no response row; the request's `response_count`, `status` and `updated_at` unchanged; the claim still active; the responder's `response_count` unchanged; no `response.created` audit event.
 2. After that refusal, a result for the request from the same responder: `201`; `response_count` 1.
 3. A result naming another request: `422 DISPATCH_REPLY_FOR_ANOTHER_REQUEST`; nothing stored.
 4. A request that is not a dispatch, prose response: `201`, as today.
 5. A request whose body quotes the header on a later line, prose response: `201`.
 6. A dispatch with a damaged envelope (header line only, or header and unrelated text): prose is still refused; a result is still stored.
 7. A caller with no claim, prose to a dispatch: the `403` it gets today.
+8. A council request whose body is a dispatch, a prose follow-up to an existing response: refused, nothing stored.
 
 Unit tests cover the function on its own: the exact header, a header with trailing characters, a carriage return before the line feed, leading whitespace, the marker without its space, the marker on a later line, `request=` as a prefix of a longer id, and the request field in any position on the first line.
 
