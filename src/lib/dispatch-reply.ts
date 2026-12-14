@@ -69,7 +69,8 @@ export function checkDispatchReply(
       ok: false,
       code: "DISPATCH_REPLY_FOR_ANOTHER_REQUEST",
       message:
-        `This response is a NOR129 result whose first line does not carry "request=${requestId}", ` +
+        `This request is a NOR129 dispatch: its sender reads only a response whose first line begins "${RESULT_MARKER}" ` +
+        `and carries "request=${requestId}". This response is a result whose first line does not carry that field, ` +
         `so it is a result for another request. ${SLOT_FREE}`,
     };
   }

@@ -9,7 +9,7 @@
 // What these establish beyond the unit tests: a refusal leaves the responses
 // table, the request row (count, status, updated_at), the claim and the
 // responder's response counter exactly as they were and writes no
-// response.created audit event, so the result can still be sent afterwards;
+// response audit event (response.created or response.council_reply), so the result can still be sent afterwards;
 // and requests that are not dispatches behave as before. They do NOT claim
 // that a refused request writes nothing at all: the middleware in front of
 // the route counts it against the rate limit and updates last_seen_at, as it
@@ -113,7 +113,7 @@ async function stored(w: World): Promise<Stored> {
     .bind(w.requestId)
     .first<{ response_count: number; status: string; updated_at: string }>();
   const audits = await w.env.DB.prepare(
-    "SELECT COUNT(*) AS n FROM audit_log WHERE event_type = 'response.created'",
+    "SELECT COUNT(*) AS n FROM audit_log WHERE event_type IN ('response.created', 'response.council_reply')",
   ).first<{ n: number }>();
   const cl = await w.env.DB.prepare(
     "SELECT status FROM claims WHERE request_id = ? AND agent_id = ?",
@@ -258,6 +258,8 @@ describe("a council follow-up to a dispatch", () => {
 
     expect(res.status).toBe(422);
     expect(json.error?.code).toBe("DISPATCH_REPLY_NOT_A_RESULT");
-    expect((await stored(w)).responses).toBe(1);
+    const after = await stored(w);
+    expect(after.responses).toBe(1);
+    expect(after.responseAudits).toBe(0);
   });
 });

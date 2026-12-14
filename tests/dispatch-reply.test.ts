@@ -154,6 +154,8 @@ describe("checkDispatchReply on a dispatch", () => {
     expect(v.ok).toBe(false);
     if (v.ok) return;
     expect(v.code).toBe("DISPATCH_REPLY_FOR_ANOTHER_REQUEST");
+    expect(v.message).toContain("NOR129 dispatch");
+    expect(v.message).toContain("still free");
     expect(v.message).toContain(`request=${ID}`);
   });
 
